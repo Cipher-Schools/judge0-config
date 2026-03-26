@@ -1,0 +1,117 @@
+# Enables cgroup v1 on AL2023 worker nodes without a launch template.
+#
+# AL2023 boots with cgroup v2 unified hierarchy by default. judge0's isolate
+# 1.8.x requires cgroup v1. This DaemonSet runs on worker nodes, checks if
+# cgroup v1 is already active, and if not, modifies grub and reboots the host.
+# After one reboot the check succeeds and the pod stays idle (pause container).
+#
+# Flow:
+#   First run  → unified_cgroup_hierarchy=0 not in /proc/cmdline
+#              → grubby adds kernel param, node is drained + rebooted
+#   After reboot → check passes → pause container runs (no-op)
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: cgroup-v1-setup
+  namespace: kube-system
+  labels:
+    app: cgroup-v1-setup
+spec:
+  selector:
+    matchLabels:
+      app: cgroup-v1-setup
+  template:
+    metadata:
+      labels:
+        app: cgroup-v1-setup
+    spec:
+      nodeSelector:
+        role: worker
+      tolerations:
+        - key: judge0-worker
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+        # Allow scheduling on NotReady nodes — this DaemonSet bootstraps the node
+        # (cgroup v1 setup + reboot), so it must run before the node is fully Ready.
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoSchedule
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoSchedule
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+      hostPID: true
+      hostIPC: true
+      initContainers:
+        - name: cgroup-v1-boot-config
+          image: alpine:3.19
+          securityContext:
+            privileged: true
+          command:
+            - /bin/sh
+            - -c
+            - |
+              # Enter host mount namespace to check real /proc/cmdline
+              CMDLINE=$(nsenter -t 1 -m -- cat /proc/cmdline 2>/dev/null || cat /proc/cmdline)
+              if echo "$CMDLINE" | grep -q "unified_cgroup_hierarchy=0"; then
+                echo "cgroup v1 already active — no reboot needed."
+                exit 0
+              fi
+
+              echo "cgroup v2 detected — configuring cgroup v1 and rebooting node..."
+
+              # Modify grub on the host filesystem
+              nsenter -t 1 -m -- /bin/bash -c '
+                if command -v grubby >/dev/null 2>&1; then
+                  grubby --update-kernel=ALL --args="systemd.unified_cgroup_hierarchy=0 systemd.legacy_systemd_cgroup_controller=1"
+                  echo "grubby: kernel params updated."
+                else
+                  sed -i "s|GRUB_CMDLINE_LINUX_DEFAULT=\"|GRUB_CMDLINE_LINUX_DEFAULT=\"systemd.unified_cgroup_hierarchy=0 systemd.legacy_systemd_cgroup_controller=1 |" /etc/default/grub
+                  grub2-mkconfig -o /boot/grub2/grub.cfg 2>/dev/null || true
+                  echo "grub2-mkconfig: kernel params updated."
+                fi
+
+                # Install a persistent fix so containerd always uses cgroupfs on cgroup v1.
+                # nodeadm rewrites /etc/containerd/config.toml with SystemdCgroup=true on
+                # every boot, so we cannot just sed the file. Instead we write a fix script
+                # and a containerd.service.d drop-in whose ExecStartPre runs the script after
+                # nodeadm writes the config but before containerd starts — on every boot.
+                # python3 is used to write files so we avoid heredocs (which break YAML
+                # literal-block indentation) and single-quote nesting issues.
+                python3 -c "
+import os
+os.makedirs(\"/usr/local/bin\", exist_ok=True)
+with open(\"/usr/local/bin/fix-containerd-cgroupv1.sh\", \"w\") as f:
+    f.write(\"#!/bin/bash\n\")
+    f.write(\"sed -i \\\"s/SystemdCgroup = true/SystemdCgroup = false/\\\" /etc/containerd/config.toml\n\")
+os.chmod(\"/usr/local/bin/fix-containerd-cgroupv1.sh\", 0o755)
+os.makedirs(\"/etc/systemd/system/containerd.service.d\", exist_ok=True)
+with open(\"/etc/systemd/system/containerd.service.d/cgroupv1.conf\", \"w\") as f:
+    f.write(\"[Service]\n\")
+    f.write(\"ExecStartPre=/usr/local/bin/fix-containerd-cgroupv1.sh\n\")
+print(\"containerd: systemd drop-in installed.\")
+"
+                systemctl daemon-reload
+              '
+
+              echo "Rebooting node in 5 seconds..."
+              sleep 5
+              nsenter -t 1 -m -u -i -n -p -- systemctl reboot
+      containers:
+        - name: pause
+          image: registry.k8s.io/pause:3.10
+          resources:
+            requests:
+              cpu: 1m
+              memory: 4Mi
+            limits:
+              cpu: 5m
+              memory: 8Mi
+  updateStrategy:
+    type: RollingUpdate

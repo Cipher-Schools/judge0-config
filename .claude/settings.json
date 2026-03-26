@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(AWS_PROFILE=cipher-schools aws eks describe-nodegroup --cluster-name cipherschools-judge0 --nodegroup-name judge0-workers --region ap-south-1 --query 'nodegroup.{Status:status,Health:health}' --output json)",
+      "Bash(kubectl delete:*)"
+    ]
+  }
+}

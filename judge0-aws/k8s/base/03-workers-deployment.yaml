@@ -1,0 +1,47 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: judge0-workers
+  namespace: judge0
+  labels:
+    app: judge0-workers
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: judge0-workers
+  template:
+    metadata:
+      labels:
+        app: judge0-workers
+    spec:
+      # Workers MUST run on the privileged worker node group
+      nodeSelector:
+        role: worker
+      tolerations:
+        - key: judge0-worker
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      containers:
+        - name: judge0-workers
+          image: judge0/judge0:latest
+          command: ["./scripts/workers"]
+          envFrom:
+            - secretRef:
+                name: judge0-config
+          securityContext:
+            privileged: true   # Required for isolate (Linux kernel namespaces)
+          resources:
+            requests:
+              cpu: "750m"
+              memory: "1Gi"
+            limits:
+              cpu: "1500m"
+              memory: "2.5Gi"
+          livenessProbe:
+            exec:
+              command: ["pgrep", "-f", "resque"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            failureThreshold: 3

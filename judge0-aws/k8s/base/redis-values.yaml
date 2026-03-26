@@ -1,0 +1,22 @@
+# Bitnami Redis — in-cluster for Judge0
+auth:
+  enabled: true
+  password: "REPLACE_WITH_REDIS_PASSWORD"   # filled by deploy script
+
+master:
+  nodeSelector:
+    role: api
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  persistence:
+    enabled: true
+    size: 5Gi
+    storageClass: gp2
+
+# Standalone mode — no replicas for testing
+architecture: standalone

@@ -1,0 +1,34 @@
+# AWS Load Balancer Controller creates an ALB from this ingress.
+# Requires: AWS Load Balancer Controller installed (done in 04-deploy-k8s.sh)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: judge0-ingress
+  namespace: judge0
+  annotations:
+    kubernetes.io/ingress.class: alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+    # Once you have a domain, uncomment below and add HTTPS:
+    # alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
+    # alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:ap-south-1:ACCOUNT:certificate/CERT_ID
+    # alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/healthcheck-path: /languages
+    alb.ingress.kubernetes.io/healthcheck-port: "2358"
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: "30"
+    alb.ingress.kubernetes.io/healthy-threshold-count: "2"
+    alb.ingress.kubernetes.io/unhealthy-threshold-count: "3"
+    # Security: only allow traffic from your CipherSchools backend
+    # alb.ingress.kubernetes.io/inbound-cidrs: "YOUR_BACKEND_IP/32"
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: judge0-server
+                port:
+                  number: 2358

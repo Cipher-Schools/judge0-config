@@ -1,0 +1,25 @@
+# Bitnami PostgreSQL — in-cluster for Judge0
+# Runs on the api node group (not privileged worker nodes)
+auth:
+  username: judge0
+  password: "REPLACE_WITH_DB_PASSWORD"   # filled by deploy script
+  database: judge0
+
+primary:
+  nodeSelector:
+    role: api
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 2Gi
+  persistence:
+    enabled: true
+    size: 20Gi
+    storageClass: gp2   # EBS gp2 — available in all EKS clusters by default
+
+# No replicas needed for testing
+readReplicas:
+  replicaCount: 0

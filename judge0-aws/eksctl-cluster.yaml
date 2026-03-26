@@ -1,0 +1,92 @@
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: cipherschools-judge0
+  region: ap-south-1
+  version: "1.34"
+  tags:
+    project: cipherschools
+    service: judge0
+    env: production
+
+# EKS creates its own VPC with public+private subnets across 3 AZs
+vpc:
+  cidr: "10.10.0.0/16"
+
+iam:
+  withOIDC: true  # Required for EBS CSI and ALB controller
+
+managedNodeGroups:
+  # API server nodes — smaller, not privileged
+  - name: judge0-api
+    instanceType: t3.medium
+    minSize: 1
+    maxSize: 3
+    desiredCapacity: 1
+    amiFamily: AmazonLinux2023
+    labels:
+      role: api
+    tags:
+      k8s.io/cluster-autoscaler/enabled: "true"
+      k8s.io/cluster-autoscaler/cipherschools-judge0: "owned"
+    iam:
+      attachPolicyARNs:
+        - arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+        - arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy
+
+  # Worker nodes — Ubuntu 22.04, cgroup v1 set via preBootstrapCommands.
+  # Flow: first boot  → preBootstrapCommand detects cgroup v2 → patches grub → reboots.
+  #                     (EKS bootstrap is interrupted; cloud-init semaphore NOT written)
+  #       second boot → preBootstrapCommand sees cgroup v1 → exits 0 → EKS bootstrap runs.
+  # Node joins already on cgroup v1. No DaemonSet reboot cycle needed.
+  # Judge0's isolate 1.8.x requires cgroup v1 (legacy).
+  - name: judge0-workers
+    instanceType: t3.large
+    minSize: 1
+    maxSize: 6
+    desiredCapacity: 1
+    amiFamily: Ubuntu2404
+    labels:
+      role: worker
+    taints:
+      - key: judge0-worker
+        value: "true"
+        effect: NoSchedule
+    tags:
+      k8s.io/cluster-autoscaler/enabled: "true"
+      k8s.io/cluster-autoscaler/cipherschools-judge0: "owned"
+    iam:
+      attachPolicyARNs:
+        - arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy
+        - arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly
+        - arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy
+    preBootstrapCommands:
+      - |
+        # Guard: if cgroup v1 is already active in the running kernel, do nothing.
+        # This prevents an infinite reboot loop if cloud-init re-runs this script.
+        if grep -q "unified_cgroup_hierarchy=0" /proc/cmdline; then
+          echo "[judge0-boot] cgroup v1 already active — proceeding with EKS bootstrap."
+          exit 0
+        fi
+        echo "[judge0-boot] cgroup v2 detected — patching grub and rebooting once..."
+        sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT="/GRUB_CMDLINE_LINUX_DEFAULT="systemd.unified_cgroup_hierarchy=0 systemd.legacy_systemd_cgroup_controller=1 /' /etc/default/grub
+        update-grub
+        reboot
+
+addons:
+  - name: vpc-cni
+    version: latest
+  - name: coredns
+    version: latest
+  - name: kube-proxy
+    version: latest
+  - name: aws-ebs-csi-driver
+    version: latest
+    wellKnownPolicies:
+      ebsCSIController: true
+
+cloudWatch:
+  clusterLogging:
+    enableTypes: ["api", "audit", "authenticator", "controllerManager", "scheduler"]
